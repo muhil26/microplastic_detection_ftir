@@ -1,0 +1,1 @@
+- [Mixture Model Performance](project_mixture_model.md) — Baseline results and improvement strategies for multi-label plastic detection

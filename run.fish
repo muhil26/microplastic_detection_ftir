@@ -21,15 +21,15 @@ function info
 end
 
 function warn
-    set_color yellow; echo -n "  ⚠  "; set_color normal; echo $argv
+    set_color yellow; echo -n "  [!] "; set_color normal; echo $argv
 end
 
 function err_msg
-    set_color red; echo -n "  ✗  "; set_color normal; echo $argv
+    set_color red; echo -n "  [X] "; set_color normal; echo $argv
 end
 
 function ok
-    set_color green; echo -n "  ✓  "; set_color normal; echo $argv
+    set_color green; echo -n "  [OK]"; set_color normal; echo $argv
 end
 
 # ── activate venv ─────────────────────────────────────────────────────────────
@@ -56,16 +56,21 @@ ok "Dataset found: $datafile"
 echo ""
 set_color --bold; echo "  What do you want to do?"; set_color normal
 echo ""
-set_color cyan; echo -n "  [1]"; set_color normal; echo "  Train the model"
+set_color cyan; echo -n "  [1]"; set_color normal; echo "  Train single-label model"
 set_color cyan; echo -n "  [2]"; set_color normal; echo "  Evaluate (per-class accuracy & confidence)"
 set_color cyan; echo -n "  [3]"; set_color normal; echo "  Predict — pick a plastic by name"
 set_color cyan; echo -n "  [4]"; set_color normal; echo "  Predict — pick a random sample"
-set_color cyan; echo -n "  [5]"; set_color normal; echo "  Run everything (train → evaluate → predict demo)"
-set_color cyan; echo -n "  [6]"; set_color normal; echo "  Predict — from your own CSV file"
+set_color cyan; echo -n "  [5]"; set_color normal; echo "  Predict — from your own CSV file"
+echo ""
+set_color yellow; echo -n "  MIXTURE DETECTION (2-3 plastics)"
+set_color normal; echo ""
+set_color cyan; echo -n "  [6]"; set_color normal; echo "  Train MIXTURE detection model"
+set_color cyan; echo -n "  [7]"; set_color normal; echo "  Predict MIXTURE from your CSV"
+echo ""
 set_color cyan; echo -n "  [0]"; set_color normal; echo "  Exit"
 echo ""
 
-read -P "  Enter choice [0-6]: " choice
+read -P "  Enter choice [0-7]: " choice
 
 switch $choice
 
@@ -148,9 +153,15 @@ case 3
     set_color cyan; echo -n "    PVC  "; set_color normal; echo "PVC (raincoats, pipes)"
     set_color cyan; echo -n "    LDPE "; set_color normal; echo "Low-density polyethylene"
     set_color cyan; echo -n "    HDPE "; set_color normal; echo "High-density polyethylene"
+    set_color cyan; echo -n "    PA   "; set_color normal; echo "Polyamide (nylon)"
+    set_color cyan; echo -n "    EVA  "; set_color normal; echo "Ethylene-vinyl acetate"
+    set_color cyan; echo -n "    TPU  "; set_color normal; echo "Thermoplastic polyurethane"
+    set_color cyan; echo -n "    PMMA "; set_color normal; echo "Polymethyl methacrylate"
+    set_color cyan; echo -n "    PTFE "; set_color normal; echo "Polytetrafluoroethylene"
+    set_color cyan; echo -n "    PUR  "; set_color normal; echo "Polyurethane"
     echo ""
 
-    read -P "  Enter plastic name (e.g. LDPE, PET, PP): " plasticname
+    read -P "  Enter plastic name (e.g. LDPE, PET, PP, PA, EVA, TPU): " plasticname
     if test -z "$plasticname"
         err_msg "No name entered."
         exit 1
@@ -195,47 +206,8 @@ case 4
         err_msg "Prediction failed."
     end
 
-# ── RUN EVERYTHING ────────────────────────────────────────────────────────────
+# ── PREDICT FROM YOUR OWN CSV (SINGLE-LABEL) ──────────────────────────────────
 case 5
-    divider
-    echo ""
-    warn "This will train for 100 epochs (~4-5 min on GPU), then evaluate, then predict."
-    read -P "  Continue? [y/N]: " confirm
-    if not string match -qi "y" $confirm
-        info "Cancelled."
-        exit 0
-    end
-
-    echo ""
-    info "Step 1/3 — Training..."
-    echo ""
-    python microplastics_cnn.py \
-        --data $datafile \
-        --epochs 100 \
-        --batch 64 \
-        --save_dir outputs
-    if test $status -ne 0; err_msg "Training failed."; exit 1; end
-
-    echo ""
-    divider
-    info "Step 2/3 — Evaluating..."
-    echo ""
-    python evaluate_all.py --data $datafile --n_per_class 30
-    if test $status -ne 0; err_msg "Evaluation failed."; exit 1; end
-
-    echo ""
-    divider
-    info "Step 3/3 — Demo prediction..."
-    echo ""
-    python predict_from_dataset.py --data $datafile --out outputs/composition_result.png
-    if test $status -ne 0; err_msg "Prediction failed."; exit 1; end
-
-    echo ""
-    divider
-    ok "All done! Check the outputs/ folder."
-
-# ── PREDICT FROM YOUR OWN CSV ─────────────────────────────────────────────────
-case 6
     divider
     echo ""
     if not test -f outputs/microplastic_cnn.pt
@@ -286,6 +258,88 @@ case 6
         err_msg "Prediction failed. Check that your CSV has exactly 7089 columns."
     end
 
+# ── TRAIN MIXTURE MODEL ───────────────────────────────────────────────────────
+case 6
+    divider
+    echo ""
+    info "Training MIXTURE DETECTION model..."
+    echo ""
+    warn "This will generate synthetic mixtures and train a multi-label model."
+    read -P "  Epochs [press Enter for 80]: " epochs
+    if test -z "$epochs"; set epochs 80; end
+
+    read -P "  Number of mixtures [press Enter for 5000]: " n_mix
+    if test -z "$n_mix"; set n_mix 5000; end
+
+    echo ""
+    python mixture_trainer.py \
+        --data $datafile \
+        --epochs $epochs \
+        --batch 32 \
+        --n_mixtures $n_mix \
+        --save_dir outputs_mixture
+
+    if test $status -eq 0
+        echo ""
+        ok "Mixture model training complete!"
+        info "outputs_mixture/mixture_cnn.pt     — mixture detection model"
+        info "outputs_mixture/mixture_scaler.pkl — scaler"
+        info "outputs_mixture/training_curves.png — training plot"
+    else
+        err_msg "Training failed. Check errors above."
+    end
+
+# ── PREDICT MIXTURE ───────────────────────────────────────────────────────────
+case 7
+    divider
+    echo ""
+    if not test -f outputs_mixture/mixture_cnn.pt
+        warn "No mixture model found. Run option [6] first."
+        exit 1
+    end
+
+    set_color --bold; echo "  How your CSV file should look:"; set_color normal
+    echo ""
+    echo "  • One row of absorbance values only"
+    echo "  • No header row, no Sample_ID column"
+    echo "  • Exactly 7089 comma-separated numbers"
+    echo ""
+    echo "  Example:"
+    set_color cyan
+    echo "  0.3515,0.3515,0.3516,0.3518,0.3521, ..."
+    set_color normal
+    echo ""
+    read -P "  Enter path to your CSV file: " csvpath
+
+    if test -z "$csvpath"
+        err_msg "No path entered."
+        exit 1
+    end
+
+    if not test -f "$csvpath"
+        err_msg "File not found: $csvpath"
+        exit 1
+    end
+
+    echo ""
+    info "Detecting plastics in mixture: $csvpath"
+    echo ""
+    python predict_mixture.py \
+        --csv "$csvpath" \
+        --data $datafile \
+        --model outputs_mixture/mixture_cnn.pt \
+        --scaler outputs_mixture/mixture_scaler.pkl \
+        --out outputs_mixture/mixture_result.png \
+        --threshold 0.5
+
+    if test $status -eq 0
+        echo ""
+        ok "Mixture detection complete."
+        info "Chart saved to outputs_mixture/mixture_result.png"
+    else
+        err_msg "Prediction failed. Check that your CSV has exactly 7089 columns."
+    end
+
 # ── EXIT ──────────────────────────────────────────────────────────────────────
 case 0
     echo ""
@@ -293,7 +347,7 @@ case 0
 
 case '*'
     echo ""
-    err_msg "Invalid choice: '$choice' — please enter 0-6."
+    err_msg "Invalid choice: '$choice' — please enter 0-7."
     exit 1
 
 end
